@@ -31,7 +31,7 @@ spec:
 
       containers:
       - name: jenkins
-        image: jenkins/jenkins:2.591-alpine
+        image: jenkins/jenkins:2.593-alpine
 
         ports:
         - containerPort: 8080
