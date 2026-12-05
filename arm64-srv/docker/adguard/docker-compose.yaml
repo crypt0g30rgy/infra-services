@@ -6,7 +6,7 @@
 # is a transcription, keep the two equal. See README.md.
 services:
   adguardhome:
-    image: adguard/adguardhome:v0.107.79
+    image: adguard/adguardhome:v1.0.1
     container_name: adguardhome
     restart: unless-stopped
     networks:

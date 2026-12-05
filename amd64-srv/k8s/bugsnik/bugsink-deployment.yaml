@@ -40,7 +40,7 @@ spec:
 
       containers:
       - name: bugsink
-        image: bugsink/bugsink:2.6.3
+        image: bugsink/bugsink:2.7.1
         imagePullPolicy: IfNotPresent
 
         ports:

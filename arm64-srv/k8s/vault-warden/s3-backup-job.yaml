@@ -19,144 +19,103 @@ metadata:
   namespace: vaultwarden
 data:
   backup.sh: |
-        #!/usr/bin/env bash
-        set -euo pipefail
+    #!/usr/bin/env bash
+    set -euo pipefail
 
-        TIMESTAMP=$(date -u +"%Y%m%dT%H%M%SZ")
+    # Fix 2: strip stray whitespace/newlines from credentials
+    AWS_ACCESS_KEY_ID="$(printf '%s' "${AWS_ACCESS_KEY_ID}" | tr -d '[:space:]')"
+    AWS_SECRET_ACCESS_KEY="$(printf '%s' "${AWS_SECRET_ACCESS_KEY}" | tr -d '[:space:]')"
+    export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
 
-        WORKDIR="/tmp/backup"
-        mkdir -p "${WORKDIR}"
+    TIMESTAMP=$(date -u +"%Y%m%dT%H%M%SZ")
 
-        DB_BACKUP="vaultwarden-db-${TIMESTAMP}.sql.gz"
-        DATA_BACKUP="vaultwarden-data-${TIMESTAMP}.tar.gz"
+    WORKDIR="/tmp/backup"
+    mkdir -p "${WORKDIR}"
 
+    DB_BACKUP="vaultwarden-db-${TIMESTAMP}.sql.gz"
+    DATA_BACKUP="vaultwarden-data-${TIMESTAMP}.tar.gz"
 
-        echo "[1/8] PostgreSQL backup"
+    echo "[1/8] PostgreSQL backup"
 
-        DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres.vaultwarden.svc.cluster.local:5432/${POSTGRES_DB}"
+    DATABASE_URL="postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres.vaultwarden.svc.cluster.local:5432/${POSTGRES_DB}"
+    export PGPASSWORD="${POSTGRES_PASSWORD}"
 
-        export PGPASSWORD="${POSTGRES_PASSWORD}"
+    pg_dump \
+      --dbname="${DATABASE_URL}" \
+      -F c \
+      | gzip > "${WORKDIR}/${DB_BACKUP}"
 
-        pg_dump \
-          --dbname="${DATABASE_URL}" \
-          -F c \
-          | gzip > "${WORKDIR}/${DB_BACKUP}"
+    echo "[2/8] Vaultwarden data backup"
 
+    tar -czf "${WORKDIR}/${DATA_BACKUP}" -C /data .
 
-        echo "[2/8] Vaultwarden data backup"
+    echo "[3/8] Creating checksums"
 
-        tar \
-          -czf "${WORKDIR}/${DATA_BACKUP}" \
-          -C /data .
+    sha256sum "${WORKDIR}/${DB_BACKUP}"   > "${WORKDIR}/${DB_BACKUP}.sha256"
+    sha256sum "${WORKDIR}/${DATA_BACKUP}" > "${WORKDIR}/${DATA_BACKUP}.sha256"
 
+    echo "[4/8] Uploading database backup"
 
-        echo "[3/8] Creating checksums"
+    aws s3 cp "${WORKDIR}/${DB_BACKUP}" \
+      "s3://${S3_BUCKET}/${S3_PATH}/${DB_BACKUP}"
+    aws s3 cp "${WORKDIR}/${DB_BACKUP}.sha256" \
+      "s3://${S3_BUCKET}/${S3_PATH}/${DB_BACKUP}.sha256"
 
-        sha256sum \
-          "${WORKDIR}/${DB_BACKUP}" \
-          > "${WORKDIR}/${DB_BACKUP}.sha256"
+    echo "[5/8] Uploading data backup"
 
+    aws s3 cp "${WORKDIR}/${DATA_BACKUP}" \
+      "s3://${S3_BUCKET}/${S3_PATH}/${DATA_BACKUP}"
+    aws s3 cp "${WORKDIR}/${DATA_BACKUP}.sha256" \
+      "s3://${S3_BUCKET}/${S3_PATH}/${DATA_BACKUP}.sha256"
 
-        sha256sum \
-          "${WORKDIR}/${DATA_BACKUP}" \
-          > "${WORKDIR}/${DATA_BACKUP}.sha256"
+    echo "[6/8] Retention cleanup"
 
+    LIMIT=$(date -d "-${RETENTION_DAYS} days" +%s)
 
+    for PREFIX in vaultwarden-db vaultwarden-data; do
 
-        echo "[4/8] Uploading database backup"
+      # Fix 3: plain assignment, so an AWS failure aborts the script
+      KEYS=$(aws s3api list-objects-v2 \
+        --bucket "${S3_BUCKET}" \
+        --prefix "${S3_PATH}/${PREFIX}-" \
+        --query 'Contents[].Key' \
+        --output text)
 
-        aws s3 cp \
-          "${WORKDIR}/${DB_BACKUP}" \
-          "s3://${S3_BUCKET}/${S3_PATH}/${DB_BACKUP}"
+      # text output is tab-separated on one line: split to one key per line,
+      # keep only archives (not .sha256), newest first
+      mapfile -t FILES < <(printf '%s\n' "${KEYS}" | tr '\t' '\n' | grep -E '\.gz$' | sort -r || true)
 
-        aws s3 cp \
-          "${WORKDIR}/${DB_BACKUP}.sha256" \
-          "s3://${S3_BUCKET}/${S3_PATH}/${DB_BACKUP}.sha256"
+      COUNT=0
 
+      for FILE in ${FILES[@]+"${FILES[@]}"}; do
+        COUNT=$((COUNT+1))
 
+        # Always keep newest two
+        if [ "${COUNT}" -le 2 ]; then
+          continue
+        fi
 
-        echo "[5/8] Uploading data backup"
+        OBJECT_DATE=$(aws s3api head-object \
+          --bucket "${S3_BUCKET}" \
+          --key "${FILE}" \
+          --query LastModified \
+          --output text)
 
-        aws s3 cp \
-          "${WORKDIR}/${DATA_BACKUP}" \
-          "s3://${S3_BUCKET}/${S3_PATH}/${DATA_BACKUP}"
+        OBJECT_TS=$(date -d "${OBJECT_DATE}" +%s)
 
-        aws s3 cp \
-          "${WORKDIR}/${DATA_BACKUP}.sha256" \
-          "s3://${S3_BUCKET}/${S3_PATH}/${DATA_BACKUP}.sha256"
+        if [ "${OBJECT_TS}" -lt "${LIMIT}" ]; then
+          echo "Deleting ${FILE}"
+          aws s3 rm "s3://${S3_BUCKET}/${FILE}"
+          aws s3 rm "s3://${S3_BUCKET}/${FILE}.sha256" || true
+        fi
+      done
+    done
 
+    echo "[7/8] Cleanup"
 
+    rm -rf "${WORKDIR}"
 
-        echo "[6/8] Retention cleanup"
-
-
-        for PREFIX in vaultwarden-db vaultwarden-data; do
-
-          mapfile -t FILES < <(
-            aws s3api list-objects-v2 \
-              --bucket "${S3_BUCKET}" \
-              --prefix "${S3_PATH}/${PREFIX}-" \
-              --query 'Contents[].Key' \
-              --output text \
-              | grep -E "\.(gz)$" \
-              | sort -r
-          )
-
-
-          COUNT=0
-
-          for FILE in "${FILES[@]}"; do
-
-            COUNT=$((COUNT+1))
-
-
-            # Always keep newest two
-            if [ "${COUNT}" -le 2 ]; then
-              continue
-            fi
-
-
-            FILE_DATE=$(echo "${FILE}" \
-              | sed -E 's/.*-[0-9]{8}T[0-9]{6}Z.*/\0/')
-
-
-            OBJECT_DATE=$(aws s3api head-object \
-              --bucket "${S3_BUCKET}" \
-              --key "${FILE}" \
-              --query LastModified \
-              --output text)
-
-
-            OBJECT_TS=$(date -d "${OBJECT_DATE}" +%s)
-
-            LIMIT=$(date -d "-${RETENTION_DAYS} days" +%s)
-
-
-            if [ "${OBJECT_TS}" -lt "${LIMIT}" ]; then
-
-              echo "Deleting ${FILE}"
-
-              aws s3 rm \
-                "s3://${S3_BUCKET}/${FILE}"
-
-              aws s3 rm \
-                "s3://${S3_BUCKET}/${FILE}.sha256" \
-                || true
-
-            fi
-
-          done
-
-        done
-
-
-
-        echo "[7/8] Cleanup"
-
-        rm -rf "${WORKDIR}"
-
-
-        echo "[8/8] Backup completed successfully"
+    echo "[8/8] Backup completed successfully"
 
 ---
 apiVersion: batch/v1

@@ -4,7 +4,7 @@ networks:
 
 services:
   registry:
-    image: registry:3.1.2
+    image: registry:3.1.3
     container_name: local-registry
     restart: unless-stopped
     networks:
@@ -115,7 +115,7 @@ services:
   # Retention + garbage collection. Runs cleanup-registry.sh once on start and
   # then daily at CLEANUP_AT (UTC).
   #
-  # Built on registry:3.1.2 - the same image as the registry itself - for one
+  # Built on registry:3.1.3 - the same image as the registry itself - for one
   # reason: deleting a manifest through the v2 API only unlinks it, and the only
   # thing that reclaims the blobs is `registry garbage-collect`, which needs the
   # `registry` binary AND direct access to the storage directory. Hence
@@ -126,7 +126,7 @@ services:
   # long-running container root-equivalent control of this host to save one bind
   # mount. Mounting ./data directly does the same job with no privilege at all.
   registry-cleaner:
-    image: registry:3.1.2
+    image: registry:3.1.3
     container_name: registry-cleaner
     restart: unless-stopped
     depends_on:
