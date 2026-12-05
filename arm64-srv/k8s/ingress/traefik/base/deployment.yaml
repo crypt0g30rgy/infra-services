@@ -35,7 +35,7 @@ spec:
         # mode 700 so a restored ACME resolver has somewhere to write without fixing
         # ownership by hand on a live volume.
         # - name: init-dirs
-        #   image: alpine:3.24
+        #   image: alpine:3.25
         #   command:
         #     - /bin/sh
         #     - -c

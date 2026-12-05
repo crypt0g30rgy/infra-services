@@ -17,7 +17,7 @@ spec:
 
           containers:
             - name: cleanup
-              image: alpine:3.24
+              image: alpine:3.25
 
               command:
                 - /bin/sh
