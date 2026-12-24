@@ -16,7 +16,7 @@
 
 services:
   bugsink:
-    image: bugsink/bugsink:2.7.1
+    image: bugsink/bugsink:2.7.3
     container_name: bugsink
     restart: unless-stopped
 
